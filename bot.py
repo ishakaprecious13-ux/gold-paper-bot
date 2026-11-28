@@ -4,12 +4,13 @@ import numpy as np, pandas as pd, yfinance as yf
 SPREAD, RISK = 0.20, 0.02
 CFG = {"A": dict(k=2, rr=2), "B": dict(k=2, rr=1.5)}
 
-df = yf.download("GC=F", period="5d", interval="5m", progress=False)
+df = yf.download("GC=F", period="7d", interval="5m", progress=False)
 if df is None or len(df) < 300:
     raise SystemExit("not enough data (market closed?)")
 df.columns = df.columns.get_level_values(0)
 df = df.dropna()
 c = df["Close"]
+o, hi, lo = df["Open"].values, df["High"].values, df["Low"].values
 ma = c.rolling(20).mean(); mat = c.rolling(240).mean()
 dl = c.diff()
 g = dl.clip(lower=0).rolling(14).mean()
@@ -17,64 +18,61 @@ ls = (-dl.clip(upper=0)).rolling(14).mean()
 rsi = 100 - 100 / (1 + g / ls)
 tr = pd.concat([df["High"]-df["Low"], (df["High"]-c.shift()).abs(),
                 (df["Low"]-c.shift()).abs()], axis=1).max(axis=1)
-atr = tr.rolling(14).mean()
+atr = tr.rolling(14).mean().values
 hh = df["High"].rolling(10).max().shift(1)
 ll = df["Low"].rolling(10).min().shift(1)
-i = -2  # last completed candle
 
-def sig_A():
-    if c.iloc[i] > ma.iloc[i] and rsi.iloc[i] > 55: return 1
-    if c.iloc[i] < ma.iloc[i] and rsi.iloc[i] < 45: return -1
-    return 0
+sigA = np.where((c > ma) & (rsi > 55), 1, np.where((c < ma) & (rsi < 45), -1, 0))
+raw = np.where(c > hh, 1, np.where(c < ll, -1, 0))
+sess = (df.index.hour >= 13) & (df.index.hour < 17)
+ok = sess & (((raw == 1) & (c > mat)) | ((raw == -1) & (c < mat)))
+sigB = np.where(ok, raw, 0)
+SIG = {"A": sigA, "B": sigB}
 
-def sig_B():
-    s = 1 if c.iloc[i] > hh.iloc[i] else (-1 if c.iloc[i] < ll.iloc[i] else 0)
-    if not (13 <= df.index[i].hour < 17): return 0
-    if s == 1 and not c.iloc[i] > mat.iloc[i]: return 0
-    if s == -1 and not c.iloc[i] < mat.iloc[i]: return 0
-    return s
-
-SIG = {"A": sig_A, "B": sig_B}
-S = json.load(open("state.json")) if os.path.exists("state.json") else {}
+SF, TF = "state.json", "trades.csv"
+S = json.load(open(SF)) if os.path.exists(SF) else {}
 for n in CFG:
-    S.setdefault(n, {"pos": None, "last_sig": None, "bal": 1000.0})
+    S.setdefault(n, {"pos": None, "bal": 1000.0})
 rows = []
+idx = df.index
+N = len(df)
 
-for n, cfg in CFG.items():
-    st = S[n]; closed = False
-    p = st["pos"]
-    if p:
-        et = pd.Timestamp(p["entry_time"])
-        for ts, r in df[df.index >= et].iterrows():
+for name, cfg in CFG.items():
+    st = S[name]
+    if st.get("last_ts") is None:
+        start = N - 2                       # first run: only the latest completed candle
+    else:
+        start = int(idx.searchsorted(pd.Timestamp(st["last_ts"]), side="right"))
+    for j in range(start, N - 1):           # completed candles only, oldest first
+        p = st["pos"]
+        if p and idx[j] >= pd.Timestamp(p["entry_time"]):
             if p["side"] == 1:
-                hit_sl = r["Low"] <= p["sl"]; hit_tp = r["High"] >= p["tp"]
+                hit_sl = lo[j] <= p["sl"]; hit_tp = hi[j] >= p["tp"]
             else:
-                hit_sl = r["High"] >= p["sl"]; hit_tp = r["Low"] <= p["tp"]
+                hit_sl = hi[j] >= p["sl"]; hit_tp = lo[j] <= p["tp"]
             if hit_sl or hit_tp:
                 out = -1.0 if hit_sl else cfg["rr"]
                 R = out - SPREAD / p["sld"]
                 st["bal"] *= 1 + RISK * R
-                rows.append([n, p["side"], p["entry_time"], str(ts),
-                             p["entry"], p["sl"], p["tp"], round(R, 3),
-                             round(st["bal"], 2)])
-                st["pos"] = None; closed = True
-                break
-    if st["pos"] is None and not closed:
-        s = SIG[n]()
-        sts = str(df.index[i])
-        if s != 0 and sts != st["last_sig"] and not pd.isna(atr.iloc[i]):
-            e = float(df["Open"].iloc[-1]); sld = float(cfg["k"] * atr.iloc[i])
-            st["pos"] = dict(side=int(s), entry=e, sld=sld,
-                             sl=e - s * sld, tp=e + s * sld * cfg["rr"],
-                             entry_time=str(df.index[-1]))
-            st["last_sig"] = sts
-            print(n, "opened", "BUY" if s == 1 else "SELL", e)
+                rows.append([name, p["side"], p["entry_time"], str(idx[j]),
+                             round(p["entry"], 2), round(p["sl"], 2), round(p["tp"], 2),
+                             round(R, 3), round(st["bal"], 2)])
+                st["pos"] = None
+        if st["pos"] is None:
+            s = int(SIG[name][j])
+            if s != 0 and not np.isnan(atr[j]):
+                e = float(o[j + 1]); sld = float(cfg["k"] * atr[j])
+                st["pos"] = dict(side=s, entry=e, sld=sld, sl=e - s * sld,
+                                 tp=e + s * sld * cfg["rr"], entry_time=str(idx[j + 1]))
+                print(name, "BUY" if s == 1 else "SELL", round(e, 2))
+    st["last_ts"] = str(idx[N - 2])
+    st.pop("last_sig", None)
 
-new = not os.path.exists("trades.csv")
-with open("trades.csv", "a", newline="") as f:
+new = not os.path.exists(TF)
+with open(TF, "a", newline="") as f:
     w = csv.writer(f)
     if new:
         w.writerow(["strat","side","entry_time","exit_time","entry","sl","tp","R","balance"])
     w.writerows(rows)
-json.dump(S, open("state.json", "w"), indent=1)
+json.dump(S, open(SF, "w"), indent=1)
 print("done", {k: round(v["bal"], 2) for k, v in S.items()})
