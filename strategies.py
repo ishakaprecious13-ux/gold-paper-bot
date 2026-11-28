@@ -3,6 +3,63 @@ import numpy as np, pandas as pd
 def mk(long, short):
     return np.where(long, 1, np.where(short, -1, 0))
 
+def smc(df, n=2, expire=60):
+    """Mechanical Smart Money model. Returns (MSS-entry signals, DBOS-entry signals).
+    Swings: fractals of n candles (confirmed n candles later, no look-ahead).
+    BOS = close breaks last swing in the trend direction; MSS = close breaks the last
+    swing against the trend. POI = order block (last opposite candle of the impulse).
+    IND = a minor swing is swept (liquidity grab) after the break, before price returns.
+    Entry = price taps the POI after IND and closes back away from it."""
+    o, h, l, c = (df[x].values for x in ("Open", "High", "Low", "Close"))
+    N = len(c); sm = np.zeros(N, int); sd = np.zeros(N, int)
+    bias, bos = 0, 0
+    SH = SL = None; SHi = SLi = 0; SHu = SLu = True
+    pend = {}
+    for i in range(2 * n, N):
+        k = i - n
+        if h[k] > h[k-n:k].max() and h[k] >= h[k+1:i+1].max(): SH, SHi, SHu = h[k], k, False
+        if l[k] < l[k-n:k].min() and l[k] <= l[k+1:i+1].min(): SL, SLi, SLu = l[k], k, False
+        if SH is not None and not SHu and c[i] > SH:
+            SHu = True
+            ev = "MSS" if bias == -1 else ("BOS" if bias == 1 else None)
+            bos = bos + 1 if bias == 1 else 0
+            bias = 1; pend.pop(-1, None)
+            if ev:
+                kind = "MSS" if ev == "MSS" else ("DBOS" if bos >= 2 else None)
+                bear = [j for j in range(SLi, i + 1) if c[j] < o[j]]
+                if kind and bear:
+                    j = min(bear, key=lambda x: l[x])
+                    pend[1] = dict(lo=l[j], hi=h[j], kind=kind, ind=False, ex=None, born=i)
+        elif SL is not None and not SLu and c[i] < SL:
+            SLu = True
+            ev = "MSS" if bias == 1 else ("BOS" if bias == -1 else None)
+            bos = bos + 1 if bias == -1 else 0
+            bias = -1; pend.pop(1, None)
+            if ev:
+                kind = "MSS" if ev == "MSS" else ("DBOS" if bos >= 2 else None)
+                bull = [j for j in range(SHi, i + 1) if c[j] > o[j]]
+                if kind and bull:
+                    j = max(bull, key=lambda x: h[x])
+                    pend[-1] = dict(lo=l[j], hi=h[j], kind=kind, ind=False, ex=None, born=i)
+        for d in (1, -1):
+            p = pend.get(d)
+            if not p or p["born"] >= i: continue
+            if i - p["born"] > expire: pend.pop(d); continue
+            if d == 1:
+                if l[i-1] < l[i-2] and l[i-1] < l[i] and i - 1 > p["born"]: p["ex"] = l[i-1]
+                if p["ex"] is not None and l[i] < p["ex"]: p["ind"] = True
+                if c[i] < p["lo"]: pend.pop(1); continue
+                hit = p["ind"] and l[i] <= p["hi"] and c[i] > p["lo"] and c[i] > o[i]
+            else:
+                if h[i-1] > h[i-2] and h[i-1] > h[i] and i - 1 > p["born"]: p["ex"] = h[i-1]
+                if p["ex"] is not None and h[i] > p["ex"]: p["ind"] = True
+                if c[i] > p["hi"]: pend.pop(-1); continue
+                hit = p["ind"] and h[i] >= p["lo"] and c[i] < p["hi"] and c[i] < o[i]
+            if hit:
+                (sm if p["kind"] == "MSS" else sd)[i] = d
+                pend.pop(d)
+    return sm, sd
+
 def lab(df):
     """Extra strategies shared by both bots. Returns (signals, config)."""
     o, h, l, c, v = df["Open"], df["High"], df["Low"], df["Close"], df["Volume"]
@@ -113,10 +170,19 @@ def lab(df):
         return mk((body > 1.5 * atr) & ((h - c) < 0.25 * (h - l)),
                   (-body > 1.5 * atr) & ((c - l) < 0.25 * (h - l)))
 
+    _smc = {}
+    def smc_mss():
+        if not _smc: _smc["a"], _smc["b"] = smc(df)
+        return _smc["a"]
+    def smc_dbos():
+        if not _smc: _smc["a"], _smc["b"] = smc(df)
+        return _smc["b"]
+
     add("SQUEEZE", squeeze);      add("EMA_X", ema_x);        add("RSI2", rsi2, rr=1.0)
     add("DONCHIAN", donchian);    add("MACD", macd);          add("VWAP_TREND", vwap_trend)
     add("SUPERTREND", supertrend); add("STOCH", stoch, rr=1.0); add("BB_REV", bb_rev, rr=1.0)
     add("KELTNER", keltner);      add("ADX_DI", adx_di);      add("CCI", cci, rr=1.0)
     add("INSIDE_BAR", inside_bar); add("ENGULF", engulf);     add("TRIPLE_EMA", triple_ema)
     add("MOMO", momo)
+    add("SMC_MSS", smc_mss);      add("SMC_DBOS", smc_dbos)
     return S, CFG
