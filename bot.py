@@ -29,6 +29,11 @@ ok = sess & (((raw == 1) & (c > mat)) | ((raw == -1) & (c < mat)))
 sigB = np.where(ok, raw, 0)
 SIG = {"A": sigA, "B": sigB}
 
+import strategies
+LAB_SIG, LAB_CFG = strategies.lab(df)
+SIG.update(LAB_SIG)
+CFG.update(LAB_CFG)
+
 SF, TF = "state.json", "trades.csv"
 S = json.load(open(SF)) if os.path.exists(SF) else {}
 for n in CFG:
