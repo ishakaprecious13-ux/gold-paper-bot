@@ -40,6 +40,11 @@ SIG = {
     "BREAKOUT": mk(c > hh, c < ll),
 }
 
+import strategies
+LAB_SIG, LAB_CFG = strategies.lab(df)
+SIG.update(LAB_SIG)
+CFG.update(LAB_CFG)
+
 SF, TF = "crypto_state.json", "crypto_trades.csv"
 S = json.load(open(SF)) if os.path.exists(SF) else {}
 for n in CFG:
