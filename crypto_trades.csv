@@ -1,1 +1,2 @@
 strat,symbol,side,entry_time,exit_time,entry,exit,why,R,pnl_usd,balance
+BREAKOUT,BTC-USD,BUY,2026-11-28 01:15:00+00:00,2026-11-28 03:30:00+00:00,60004.78,59835.26,SL,-1.365,-0.366,19.634
