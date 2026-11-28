@@ -1,0 +1,17 @@
+{
+ "TREND": {
+  "pos": null,
+  "last_sig": null,
+  "bal": 20.0
+ },
+ "RSI": {
+  "pos": null,
+  "last_sig": null,
+  "bal": 20.0
+ },
+ "BREAKOUT": {
+  "pos": null,
+  "last_sig": null,
+  "bal": 20.0
+ }
+}
