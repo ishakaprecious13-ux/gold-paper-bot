@@ -86,43 +86,53 @@ for name in SIG:
                 print(name, "BUY" if sg == 1 else "SELL", round(e, 2), "x", len(TPS))
     st["last_ts"] = str(idx[N - 2])
 
-# ---- TWIN: paper copy of the MT5 bot rules (max 4 positions, stop on every trade, 3% daily limit, 3-4pm Nigeria time)
-TW = dict(w0=15, w1=16, maxpos=4, risk=0.005, sl=2.0, tp=1.5, dlim=0.03)
-S.setdefault("TWIN", {"pos": [], "bal": START_BAL, "day": None, "day_eq": START_BAL, "halted": False})
-tw = S["TWIN"]
-def in_win(ts):
-    return TW["w0"] <= (ts.hour + 1) % 24 < TW["w1"]
-def tw_close(p, price, t, why):
-    pnl = p["side"] * (price - p["entry"]) * p["units"] - SPREAD * p["units"]
-    tw["bal"] = max(0.0, tw["bal"] + pnl)
-    rows.append(["TWIN", p["side"], p["entry_time"], str(t), round(p["entry"], 2), round(price, 2),
-                 TW["tp"], why, round(pnl, 4), round(tw["bal"], 4)])
-    tw["pos"].remove(p)
-tstart = N - 2 if tw.get("last_ts") is None else int(idx.searchsorted(pd.Timestamp(tw["last_ts"]), side="right"))
-for j in range(tstart, N - 1):
-    day = str(idx[j].date())
-    if tw["day"] != day:
-        tw["day"], tw["day_eq"], tw["halted"] = day, tw["bal"], False
-    if tw["pos"] and not in_win(idx[j]):
-        for p in list(tw["pos"]): tw_close(p, float(oa[j]), idx[j], "WINDOW")
-    for p in list(tw["pos"]):
-        if idx[j] < pd.Timestamp(p["entry_time"]): continue
-        sl = p["entry"] - p["side"] * TW["sl"]; tp = p["entry"] + p["side"] * TW["tp"]
-        if (la[j] <= sl) if p["side"] == 1 else (ha[j] >= sl): tw_close(p, sl, idx[j], "SL")
-        elif (ha[j] >= tp) if p["side"] == 1 else (la[j] <= tp): tw_close(p, tp, idx[j], "TP")
-    if tw["pos"]:
-        eq = tw["bal"] + sum(p["side"] * (float(ca[j]) - p["entry"]) * p["units"] - SPREAD * p["units"] for p in tw["pos"])
-        if eq <= tw["day_eq"] * (1 - TW["dlim"]):
-            for p in list(tw["pos"]): tw_close(p, float(ca[j]), idx[j], "DAYLIMIT")
-            tw["halted"] = True
-    sg = int(brk[j])
-    if sg != 0 and not tw["halted"] and in_win(idx[j + 1]) and tw["bal"] > 1:
-        same = all(p["side"] == sg for p in tw["pos"])
-        if len(tw["pos"]) < TW["maxpos"] and same:
-            e = float(oa[j + 1]); units = tw["bal"] * TW["risk"] / TW["sl"]
-            tw["pos"].append(dict(side=sg, entry=e, units=units, tp=TW["tp"], entry_time=str(idx[j + 1])))
-            print("TWIN", "BUY" if sg == 1 else "SELL", round(e, 2))
-tw["last_ts"] = str(idx[N - 2])
+# ---- TWINS: paper copies of the MT5 bot rules (max 4 positions, stop on every trade, 0.5% risk each, 3% daily limit)
+# TWIN = exact MT5 rules (3-4pm Nigeria time). TW_* = same rules but ALL DAY, to collect evidence faster.
+TWINS = {
+    "TWIN":       dict(w0=15, w1=16, sl=2.0, tp=1.5, sig=brk),
+    "TW_ALL":     dict(w0=0, w1=24, sl=2.0, tp=1.5, sig=brk),
+    "TW_ALL_SL1": dict(w0=0, w1=24, sl=1.0, tp=1.5, sig=brk),
+    "TW_ALL_SL3": dict(w0=0, w1=24, sl=3.0, tp=1.5, sig=brk),
+    "TW_ALL_TP3": dict(w0=0, w1=24, sl=2.0, tp=3.0, sig=brk),
+    "TW_ALL_EMA": dict(w0=0, w1=24, sl=2.0, tp=1.5, sig=ema),
+}
+MAXPOS, RISK_PCT, DLIM = 4, 0.005, 0.03
+for tname, cfg in TWINS.items():
+    S.setdefault(tname, {"pos": [], "bal": START_BAL, "day": None, "day_eq": START_BAL, "halted": False})
+    tw = S[tname]
+    def in_win(ts, cfg=cfg):
+        return cfg["w0"] <= (ts.hour + 1) % 24 < cfg["w1"]
+    def tw_close(p, price, t, why, tw=tw, tname=tname, cfg=cfg):
+        pnl = p["side"] * (price - p["entry"]) * p["units"] - SPREAD * p["units"]
+        tw["bal"] = max(0.0, tw["bal"] + pnl)
+        rows.append([tname, p["side"], p["entry_time"], str(t), round(p["entry"], 2), round(price, 2),
+                     cfg["tp"], why, round(pnl, 4), round(tw["bal"], 4)])
+        tw["pos"].remove(p)
+    tstart = N - 2 if tw.get("last_ts") is None else int(idx.searchsorted(pd.Timestamp(tw["last_ts"]), side="right"))
+    for j in range(tstart, N - 1):
+        day = str(idx[j].date())
+        if tw["day"] != day:
+            tw["day"], tw["day_eq"], tw["halted"] = day, tw["bal"], False
+        if tw["pos"] and not in_win(idx[j]):
+            for p in list(tw["pos"]): tw_close(p, float(oa[j]), idx[j], "WINDOW")
+        for p in list(tw["pos"]):
+            if idx[j] < pd.Timestamp(p["entry_time"]): continue
+            sl = p["entry"] - p["side"] * cfg["sl"]; tp = p["entry"] + p["side"] * cfg["tp"]
+            if (la[j] <= sl) if p["side"] == 1 else (ha[j] >= sl): tw_close(p, sl, idx[j], "SL")
+            elif (ha[j] >= tp) if p["side"] == 1 else (la[j] <= tp): tw_close(p, tp, idx[j], "TP")
+        if tw["pos"]:
+            eq = tw["bal"] + sum(p["side"] * (float(ca[j]) - p["entry"]) * p["units"] - SPREAD * p["units"] for p in tw["pos"])
+            if eq <= tw["day_eq"] * (1 - DLIM):
+                for p in list(tw["pos"]): tw_close(p, float(ca[j]), idx[j], "DAYLIMIT")
+                tw["halted"] = True
+        sg = int(cfg["sig"][j])
+        if sg != 0 and not tw["halted"] and in_win(idx[j + 1]) and tw["bal"] > 1:
+            same = all(p["side"] == sg for p in tw["pos"])
+            if len(tw["pos"]) < MAXPOS and same:
+                e = float(oa[j + 1]); units = tw["bal"] * RISK_PCT / cfg["sl"]
+                tw["pos"].append(dict(side=sg, entry=e, units=units, tp=cfg["tp"], entry_time=str(idx[j + 1])))
+                print(tname, "BUY" if sg == 1 else "SELL", round(e, 2))
+    tw["last_ts"] = str(idx[N - 2])
 
 new = not os.path.exists(TF)
 with open(TF, "a", newline="") as f:
