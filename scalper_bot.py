@@ -87,6 +87,7 @@ for name in SIG:
     st["last_ts"] = str(idx[N - 2])
 
 # ---- TWINS: paper copies of the MT5 bot rules (max 4 positions, stop on every trade, 0.5% risk each, 3% daily limit)
+# ---- STK_*: stacking tests (up to 20 positions, stop on each, 0.1% risk each, same 3% daily limit)
 # TWIN = exact MT5 rules (3-4pm Nigeria time). TW_* = same rules but ALL DAY, to collect evidence faster.
 TWINS = {
     "TWIN":       dict(w0=15, w1=16, sl=2.0, tp=1.5, sig=brk),
@@ -95,6 +96,11 @@ TWINS = {
     "TW_ALL_SL3": dict(w0=0, w1=24, sl=3.0, tp=1.5, sig=brk),
     "TW_ALL_TP3": dict(w0=0, w1=24, sl=2.0, tp=3.0, sig=brk),
     "TW_ALL_EMA": dict(w0=0, w1=24, sl=2.0, tp=1.5, sig=ema),
+    # STACKING (like the videos): up to 20 same-direction positions, each with its own stop, 0.1% risk each
+    "STK_BRK_15": dict(w0=0, w1=24, sl=2.0, tp=1.5, sig=brk, maxpos=20, risk=0.001),
+    "STK_BRK_6":  dict(w0=0, w1=24, sl=2.0, tp=6.0, sig=brk, maxpos=20, risk=0.001),
+    "STK_EMA_15": dict(w0=0, w1=24, sl=2.0, tp=1.5, sig=ema, maxpos=20, risk=0.001),
+    "STK_EMA_6":  dict(w0=0, w1=24, sl=2.0, tp=6.0, sig=ema, maxpos=20, risk=0.001),
 }
 MAXPOS, RISK_PCT, DLIM = 4, 0.005, 0.03
 for tname, cfg in TWINS.items():
@@ -128,11 +134,57 @@ for tname, cfg in TWINS.items():
         sg = int(cfg["sig"][j])
         if sg != 0 and not tw["halted"] and in_win(idx[j + 1]) and tw["bal"] > 1:
             same = all(p["side"] == sg for p in tw["pos"])
-            if len(tw["pos"]) < MAXPOS and same:
-                e = float(oa[j + 1]); units = tw["bal"] * RISK_PCT / cfg["sl"]
+            if len(tw["pos"]) < cfg.get("maxpos", MAXPOS) and same:
+                e = float(oa[j + 1]); units = tw["bal"] * cfg.get("risk", RISK_PCT) / cfg["sl"]
                 tw["pos"].append(dict(side=sg, entry=e, units=units, tp=cfg["tp"], entry_time=str(idx[j + 1])))
                 print(tname, "BUY" if sg == 1 else "SELL", round(e, 2))
     tw["last_ts"] = str(idx[N - 2])
+
+# ---- STACKS: paper test of "stacking" (many same-direction positions, like the bot videos). Paper money only.
+# Adds one small position each minute the 1-min micro-trend continues (EMA3 vs EMA8 + candle colour), up to STACK_MAX.
+# The WHOLE stack closes together: basket take-profit, basket stop (SL variants) or stop-out (NS variant).
+tstate = mk((e3 > e8) & (c > o), (e3 < e8) & (c < o))
+STACKS = {"STK_TP5_SL5":   dict(tp=0.05, sl=0.05),
+          "STK_TP10_SL10": dict(tp=0.10, sl=0.10),
+          "STK_TP5_NS":    dict(tp=0.05, sl=None)}
+STACK_MAX, STACK_LEV, STACK_BARS = 20, 20, 720   # max positions, leverage when full, max minutes held
+for sname, sc in STACKS.items():
+    S.setdefault(sname, {"pos": [], "bal": START_BAL, "base": START_BAL, "bars": 0})
+    sk = S[sname]
+    def stk_close(price, t, why, sk=sk, sname=sname):
+        for p in list(sk["pos"]):
+            pnl = p["side"] * (price - p["entry"]) * p["units"] - SPREAD * p["units"]
+            sk["bal"] = max(0.0, sk["bal"] + pnl)
+            rows.append([sname, p["side"], p["entry_time"], str(t), round(p["entry"], 2), round(price, 2),
+                         0, why, round(pnl, 4), round(sk["bal"], 4)])
+            sk["pos"].remove(p)
+        sk["bars"] = 0
+    sstart = N - 2 if sk.get("last_ts") is None else int(idx.searchsorted(pd.Timestamp(sk["last_ts"]), side="right"))
+    for j in range(sstart, N - 1):
+        P = sk["pos"]
+        if P:
+            sk["bars"] += 1
+            side = P[0]["side"]
+            worst = la[j] if side == 1 else ha[j]
+            uw = sum(side * (worst - p["entry"]) * p["units"] - SPREAD * p["units"] for p in P)
+            if sc["sl"] is not None and sk["bal"] + uw <= sk["base"] * (1 - sc["sl"]):
+                stk_close(worst, idx[j], "BASKET_SL")
+            elif sc["sl"] is None and sk["bal"] + uw <= STOPOUT * sk["base"]:
+                stk_close(worst, idx[j], "STOPOUT")
+            else:
+                uc = sum(side * (float(ca[j]) - p["entry"]) * p["units"] - SPREAD * p["units"] for p in P)
+                if sk["bal"] + uc >= sk["base"] * (1 + sc["tp"]):
+                    stk_close(float(ca[j]), idx[j], "BASKET_TP")
+                elif sk["bars"] > STACK_BARS:
+                    stk_close(float(ca[j]), idx[j], "TIME")
+        sg = int(tstate[j])
+        P = sk["pos"]
+        if sg != 0 and sk["bal"] > 1 and len(P) < STACK_MAX and all(p["side"] == sg for p in P):
+            if not P:
+                sk["base"] = sk["bal"]; sk["bars"] = 0
+            e = float(oa[j + 1]); units = sk["base"] * STACK_LEV / STACK_MAX / e
+            P.append(dict(side=sg, entry=e, units=units, tp=0, entry_time=str(idx[j + 1])))
+    sk["last_ts"] = str(idx[N - 2])
 
 new = not os.path.exists(TF)
 with open(TF, "a", newline="") as f:
